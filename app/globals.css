@@ -1,0 +1,96 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-plex-sans), 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), 'Newsreader', ui-serif, Georgia, serif;
+
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+/* Palette from the VUB / Brussels Privacy Hub logo: white (bg), VUB navy (text), VUB blue (primary), VUB orange (accent) */
+:root {
+  color-scheme: light;
+  --background: oklch(1 0 0);
+  --foreground: #2b4188;
+  --card: oklch(1 0 0 / 80%);
+  --card-foreground: #2b4188;
+  --popover: oklch(1 0 0);
+  --popover-foreground: #2b4188;
+  --primary: #2b4188;
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.96 0.004 266);
+  --secondary-foreground: #2b4188;
+  --muted: oklch(0.95 0.004 266);
+  --muted-foreground: oklch(0.47 0.06 266);
+  --accent: oklch(0.64 0.19 45);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.55 0.2 28);
+  --border: oklch(0.27 0.09 266 / 12%);
+  --input: oklch(0.27 0.09 266 / 18%);
+  --ring: oklch(0.64 0.19 45);
+  --radius: 0.75rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+}
+
+@layer utilities {
+  .glass {
+    background-color: var(--card);
+    backdrop-filter: blur(20px) saturate(130%);
+    -webkit-backdrop-filter: blur(20px) saturate(130%);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rise {
+  animation: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise {
+    animation: none;
+  }
+}
