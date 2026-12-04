@@ -1,4 +1,4 @@
--- Brussels Privacy Hub — Legal Data Assistant (Pre-Parajudica Compliance Lab)
+-- Brussels Privacy Hub — Legal Data Assistant (Guided Pre-Parajudica Intake Lab)
 -- PostgreSQL Schema (compatible with Neon Lakebase Postgres & PostgreSQL 15+)
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -11,24 +11,19 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS scenario_presets (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  subtitle TEXT NOT NULL,
-  starter_question TEXT NOT NULL,
-  default_context JSONB NOT NULL,
-  sort_order INT NOT NULL DEFAULT 0
-);
-
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
-  active_preset TEXT REFERENCES scenario_presets(id) ON DELETE SET NULL,
-  context_inputs JSONB NOT NULL,
+  active_preset TEXT,
+  context_inputs JSONB NOT NULL DEFAULT '{}'::jsonb,
+  case_facts JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE chat_sessions
+  ADD COLUMN IF NOT EXISTS case_facts JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS chat_messages (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -26,7 +26,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   try {
     const pool = getPool()
     const sessionRes = await pool.query<ChatSession>(
-      `SELECT id, title, active_preset, context_inputs, created_at, updated_at
+      `SELECT id, title, COALESCE(case_facts, '{}'::jsonb) AS case_facts, created_at, updated_at
        FROM chat_sessions
        WHERE id = $1 AND user_id = $2`,
       [id, user.id],
@@ -36,7 +36,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
 
     const msgRes = await pool.query<ChatMessage>(
-      `SELECT id, role, content, context_inputs, rule_shift, model_used, created_at
+      `SELECT id, role, content, model_used, created_at
        FROM chat_messages
        WHERE session_id = $1
        ORDER BY created_at ASC`,
@@ -75,33 +75,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     )
   }
 
-  const updates: string[] = ['updated_at = NOW()']
-  const values: unknown[] = []
-  let idx = 1
-
-  if (parsed.data.title !== undefined) {
-    updates.push(`title = $${idx++}`)
-    values.push(parsed.data.title)
-  }
-  if (parsed.data.active_preset !== undefined) {
-    updates.push(`active_preset = $${idx++}`)
-    values.push(parsed.data.active_preset)
-  }
-  if (parsed.data.context_inputs !== undefined) {
-    updates.push(`context_inputs = $${idx++}::jsonb`)
-    values.push(JSON.stringify(parsed.data.context_inputs))
-  }
-
-  values.push(id, user.id)
-
   try {
     const pool = getPool()
     const result = await pool.query<ChatSession>(
       `UPDATE chat_sessions
-       SET ${updates.join(', ')}
-       WHERE id = $${idx++} AND user_id = $${idx}
-       RETURNING id, title, active_preset, context_inputs, created_at, updated_at`,
-      values,
+       SET title = $1, updated_at = NOW()
+       WHERE id = $2 AND user_id = $3
+       RETURNING id, title, COALESCE(case_facts, '{}'::jsonb) AS case_facts, created_at, updated_at`,
+      [parsed.data.title, id, user.id],
     )
     if (!result.rows[0]) {
       return NextResponse.json({ error: 'Session not found.' }, { status: 404, headers })

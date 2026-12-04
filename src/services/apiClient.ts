@@ -1,11 +1,4 @@
-import type {
-  ChatMessage,
-  ChatSession,
-  ContextInputs,
-  RuleShift,
-  ScenarioPreset,
-  Session,
-} from '@/src/types'
+import type { CaseFacts, ChatMessage, ChatSession, Session } from '@/src/types'
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
@@ -60,13 +53,6 @@ export async function signOut(): Promise<void> {
   await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
 }
 
-export async function fetchPresets(): Promise<ScenarioPreset[]> {
-  const res = await fetch('/api/presets', { credentials: 'include' })
-  if (!res.ok) throw new Error('Failed to load scenario presets.')
-  const data = (await res.json()) as { presets: ScenarioPreset[] }
-  return data.presets
-}
-
 export async function fetchSessions(): Promise<ChatSession[]> {
   const res = await fetch('/api/sessions', { credentials: 'include' })
   if (!res.ok) throw new Error(await readErrorMessage(res, 'Failed to load sessions.'))
@@ -74,11 +60,7 @@ export async function fetchSessions(): Promise<ChatSession[]> {
   return data.sessions
 }
 
-export async function createSession(input?: {
-  title?: string
-  active_preset?: string | null
-  context_inputs?: ContextInputs
-}): Promise<ChatSession> {
+export async function createSession(input?: { title?: string }): Promise<ChatSession> {
   const res = await fetch('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -98,10 +80,7 @@ export async function fetchSessionDetail(
   return (await res.json()) as { session: ChatSession; messages: ChatMessage[] }
 }
 
-export async function updateSession(
-  sessionId: string,
-  input: { title?: string; active_preset?: string | null; context_inputs?: ContextInputs },
-): Promise<ChatSession> {
+export async function updateSession(sessionId: string, input: { title: string }): Promise<ChatSession> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -124,9 +103,8 @@ export async function deleteSession(sessionId: string): Promise<void> {
 export async function streamAnswer(params: {
   sessionId: string
   message: string
-  contextInputs: ContextInputs
   onChunk: (text: string) => void
-  onMeta?: (meta: { ruleShift: RuleShift | null; modelUsed: string | null; sessionTitle: string | null }) => void
+  onMeta?: (meta: { caseFacts: CaseFacts | null; modelUsed: string | null; sessionTitle: string | null }) => void
   signal?: AbortSignal
 }): Promise<void> {
   const res = await fetch('/api/chat', {
@@ -136,7 +114,6 @@ export async function streamAnswer(params: {
     body: JSON.stringify({
       session_id: params.sessionId,
       message: params.message,
-      context_inputs: params.contextInputs,
     }),
     signal: params.signal,
   })
@@ -145,14 +122,14 @@ export async function streamAnswer(params: {
     throw new Error(await readErrorMessage(res, 'The assistant is unavailable right now.'))
   }
 
-  let ruleShift: RuleShift | null = null
-  const shiftHeader = res.headers.get('X-Rule-Shift')
-  if (shiftHeader) {
+  let caseFacts: CaseFacts | null = null
+  const factsHeader = res.headers.get('X-Case-Facts')
+  if (factsHeader) {
     try {
-      const jsonStr = new TextDecoder().decode(Uint8Array.from(atob(shiftHeader), (c) => c.charCodeAt(0)))
-      ruleShift = JSON.parse(jsonStr) as RuleShift
+      const jsonStr = new TextDecoder().decode(Uint8Array.from(atob(factsHeader), (c) => c.charCodeAt(0)))
+      caseFacts = JSON.parse(jsonStr) as CaseFacts
     } catch {
-      ruleShift = null
+      caseFacts = null
     }
   }
 
@@ -160,7 +137,7 @@ export async function streamAnswer(params: {
   const sessionTitle = titleHeader ? decodeURIComponent(titleHeader) : null
   const modelUsed = res.headers.get('X-Model-Used')
 
-  params.onMeta?.({ ruleShift, modelUsed, sessionTitle })
+  params.onMeta?.({ caseFacts, modelUsed, sessionTitle })
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()

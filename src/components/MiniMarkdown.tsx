@@ -41,12 +41,29 @@ export function MiniMarkdown({ text }: { text: string }) {
   }
 
   text.split('\n').forEach((line, i) => {
-    if (line.startsWith('- ') || line.startsWith('* ')) {
-      list.push(line.slice(2))
+    const trimmed = line.trim()
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      list.push(trimmed.slice(2))
       return
     }
     flush()
-    if (line.trim()) blocks.push(<p key={`p-${i}`}>{inline(line)}</p>)
+    if (trimmed.startsWith('### ')) {
+      blocks.push(
+        <h4 key={`h-${i}`} className="pt-1 font-semibold text-foreground">
+          {inline(trimmed.slice(4))}
+        </h4>,
+      )
+      return
+    }
+    if (trimmed.startsWith('## ')) {
+      blocks.push(
+        <h3 key={`h-${i}`} className="pt-1 text-base font-semibold text-foreground">
+          {inline(trimmed.slice(3))}
+        </h3>,
+      )
+      return
+    }
+    if (trimmed) blocks.push(<p key={`p-${i}`}>{inline(trimmed)}</p>)
   })
   flush()
 

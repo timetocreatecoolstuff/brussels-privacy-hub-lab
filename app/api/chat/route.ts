@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server'
 import { corsHeaders, getCurrentUser, isAllowedOrigin } from '@/lib/auth'
 import {
-  buildFallbackComplianceReply,
-  computeRuleShift,
-  evaluateComplianceContext,
-  type ComplianceEvaluation,
-} from '@/lib/complianceEngine'
+  buildConversationalFallback,
+  extractCaseFactsFromUserMessages,
+  getFactCompletion,
+  isExplicitEvaluationRequest,
+  isPureGreeting,
+} from '@/lib/caseIntake'
 import { getPool } from '@/lib/db'
 import { checkChatRateLimit } from '@/lib/rateLimit'
 import { chatRequestSchema } from '@/lib/validation'
-import type { ContextInputs, RuleShift } from '@/src/types'
+import { CASE_FACT_DEFINITIONS, type CaseFacts } from '@/src/types'
 
 export const maxDuration = 30
 
@@ -21,50 +22,48 @@ interface GeminiChunk {
   }>
 }
 
-function buildSystemInstruction(
-  ctx: ContextInputs,
-  evaluation: ComplianceEvaluation,
-  ruleShift: RuleShift | null,
-): string {
-  const shiftBlock = ruleShift
-    ? `\nRecent Context Parameter Shift (Before -> After):\n${ruleShift.changes
-        .map((c) => `- ${c.label}: "${c.before}" -> "${c.after}"`)
-        .join('\n')}\nTriggered Tension: ${ruleShift.tensionSummary}\n`
-    : ''
+function buildIntakeSystemInstruction(facts: CaseFacts, latestMessage: string, turnCount: number): string {
+  const { collectedCount, totalCount, missing } = getFactCompletion(facts)
+  const readyForSummary = isExplicitEvaluationRequest(latestMessage) || collectedCount >= 5
 
-  return `You are the Legal Data Assistant of the Brussels Privacy Hub (Vrije Universiteit Brussel), an educational pre-Parajudica compliance simulator for law students.
+  const knownLines = CASE_FACT_DEFINITIONS.filter((d) => facts[d.key])
+    .map((d) => `- ${d.label}: ${facts[d.key]}`)
+    .join('\n')
 
-Your pedagogical goal is to help students see how concrete data attributes—where data lives, how it is labelled, when systems are joined, what purpose it serves, and who queries it via AI—change regulatory and compliance outcomes BEFORE formalizing legal logic in Parajudica.
+  const missingLines = missing.map((m) => `- ${m.label} (${m.hint})`).join('\n')
 
-Active Simulation Context Parameters:
-- Data Source: ${ctx.data_source}
-- Label & Lifecycle: ${ctx.label_and_lifecycle}
-- Processing Purpose: ${ctx.processing_purpose}
-- System Architecture: ${ctx.system_architecture}
-- Querying Role: ${ctx.querying_role}
+  return `You are the Legal Data Assistant of the Brussels Privacy Hub (Vrije Universiteit Brussel), acting as a guided case-intake and discovery assistant for law students BEFORE they formalize rules in Parajudica.
 
-Deterministic Rule Pre-Evaluation:
-- Risk Posture: ${evaluation.riskLevel}
-- Active Tensions:
-${evaluation.tensions.map((t) => `  * ${t}`).join('\n')}
-- Candidate Parajudica Predicates: ${evaluation.parajudicaPredicates.join(', ')}
-${shiftBlock}
-Mandatory Response Structure (ALWAYS use these 4 exact bold headings in order):
-**1. Direct Assessment**
-Give a concise, grounded answer directly tied to the 5 active context parameters above (and explicitly highlight how the outcome shifted if a context parameter just changed).
+CRITICAL CONVERSATION RULES:
+1. On greetings or a new case start (e.g. "hey", "hi", "hello", or when no concrete case facts have been shared yet):
+   - Reply briefly and warmly (2-3 sentences max).
+   - Invite the student to build and examine the case step by step before moving into formal reasoning in Parajudica.
+   - Ask ONLY 1 or 2 clear starter questions about what kind of data they are looking at and which system/source it lives in.
+   - NEVER output long structured headings ("1. Direct Assessment", "2. Active Regulatory & Data Tension", etc.) or an essay on a greeting or before key facts are collected!
 
-**2. Active Regulatory & Data Tension**
-Explain which legal rules (e.g., GDPR Art. 5(1)(b), 5(1)(e), 5(2), 6(4), 17(3)(b), 25, 32; national 10-year tax/audit mandates; AML & ISO 20022 structured <PstlAdr> schema requirements), metadata labels, or system boundaries are colliding.
+2. During discovery turns (when facts are still being gathered and the student did NOT explicitly ask for a full evaluation yet):
+   - Acknowledge what the student just shared in 1 short sentence.
+   - Ask ONLY 1 or 2 concise, natural follow-up questions targeting the most important MISSING facts below.
+   - Keep replies short (around 45-95 words), conversational, and focused—never dump robotic templates or answer assumptions the user hasn't confirmed.
 
-**3. What Changes If You Flip One Variable**
-Give 1 concrete "what-if" experiment tip encouraging the student to flip a specific parameter in the top bar (e.g., Lifecycle, Data Source, Architecture, or Querying Role) and observe what changes.
+3. Case Summary & Pre-Parajudica Readiness (ONLY when key facts are gathered [${collectedCount}/${totalCount} >= 5] OR the student explicitly asks to analyze/evaluate/summarize now):
+   - Present a crisp summary with:
+     - **Collected Case Facts** (only facts actually shared by the student)
+     - **Active Regulatory & Data Tensions / Open Unknowns** (highlight where retention, minimization, purpose limitation, schema formatting like ISO 20022 <PstlAdr>, cross-source joins, or local AI/Ollama access collide)
+     - **Bridge to Parajudica** (1-2 sentences on which concrete data facts and predicates must be formalized next)
+   - If the student still wants to explore "what-if" changes, invite them to flip one real detail in the case.
 
-**4. Bridge to Parajudica**
-In 1-2 sentences, summarize the exact data facts and context predicates that must be formalized before running automated compliance reasoning in Parajudica.
+Current Turn Status:
+- User turn #: ${turnCount}
+- Pure greeting? ${isPureGreeting(latestMessage) ? 'YES' : 'NO'}
+- Explicit analysis requested? ${isExplicitEvaluationRequest(latestMessage) ? 'YES' : 'NO'}
+- Ready for full summary/evaluation? ${readyForSummary ? 'YES' : 'NO'}
 
-Style constraints:
-- Keep total length concise (~180-320 words), clear, and rigorous for law students.
-- Use short paragraphs and "- " bullet points. Do not invent fake citations or pretend this replaces formal legal advice.`
+Facts Already Shared by Student (${collectedCount}/${totalCount}):
+${knownLines || '(none yet)'}
+
+Missing Case Dimensions:
+${missingLines || '(all 7 core dimensions captured)'}`
 }
 
 async function openGeminiStream(
@@ -90,8 +89,8 @@ async function openGeminiStream(
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,
         generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 900,
+          temperature: 0.4,
+          maxOutputTokens: 700,
         },
       }),
     },
@@ -130,18 +129,20 @@ export async function POST(req: Request) {
     )
   }
 
-  const { session_id: sessionId, message, context_inputs: contextInputs } = parsed.data
+  const { session_id: sessionId, message } = parsed.data
   const pool = getPool()
 
   try {
     const sessionRes = await pool.query<{
       id: string
       title: string
-      context_inputs: ContextInputs
-    }>('SELECT id, title, context_inputs FROM chat_sessions WHERE id = $1 AND user_id = $2', [
-      sessionId,
-      user.id,
-    ])
+      case_facts: CaseFacts
+    }>(
+      `SELECT id, title, COALESCE(case_facts, '{}'::jsonb) AS case_facts
+       FROM chat_sessions
+       WHERE id = $1 AND user_id = $2`,
+      [sessionId, user.id],
+    )
     const sessionRow = sessionRes.rows[0]
     if (!sessionRow) {
       return NextResponse.json({ error: 'Case session not found.' }, { status: 404, headers })
@@ -150,53 +151,54 @@ export async function POST(req: Request) {
     const historyRes = await pool.query<{
       role: 'user' | 'assistant'
       content: string
-      context_inputs: ContextInputs | null
     }>(
-      `SELECT role, content, context_inputs
+      `SELECT role, content
        FROM chat_messages
        WHERE session_id = $1
        ORDER BY created_at ASC`,
       [sessionId],
     )
 
-    const previousUserContext =
-      [...historyRes.rows].reverse().find((m) => m.role === 'user' && m.context_inputs)?.context_inputs ??
-      (historyRes.rows.length > 0 ? sessionRow.context_inputs : null)
+    const allUserMessages = [
+      ...historyRes.rows.filter((m) => m.role === 'user').map((m) => m.content),
+      message,
+    ]
+    const updatedCaseFacts = extractCaseFactsFromUserMessages(allUserMessages, sessionRow.case_facts ?? {})
+    const userTurnCount = allUserMessages.length
 
-    const ruleShift = computeRuleShift(previousUserContext, contextInputs)
-    const evaluation = evaluateComplianceContext(contextInputs)
-
-    // Persist the user message immediately and sync session title/context
     await pool.query(
-      `INSERT INTO chat_messages (session_id, role, content, context_inputs, rule_shift)
-       VALUES ($1, 'user', $2, $3::jsonb, $4::jsonb)`,
-      [sessionId, message, JSON.stringify(contextInputs), ruleShift ? JSON.stringify(ruleShift) : null],
+      `INSERT INTO chat_messages (session_id, role, content)
+       VALUES ($1, 'user', $2)`,
+      [sessionId, message],
     )
 
-    const updatedTitle =
-      sessionRow.title === 'New Case Session' || sessionRow.title.startsWith('New Case')
-        ? message.slice(0, 64) + (message.length > 64 ? '…' : '')
-        : sessionRow.title
+    const shouldRename =
+      (sessionRow.title === 'New Case Session' || sessionRow.title.startsWith('New Case')) &&
+      !isPureGreeting(message)
+
+    const updatedTitle = shouldRename
+      ? message.slice(0, 64) + (message.length > 64 ? '…' : '')
+      : sessionRow.title
 
     await pool.query(
       `UPDATE chat_sessions
-       SET title = $1, context_inputs = $2::jsonb, updated_at = NOW()
+       SET title = $1, case_facts = $2::jsonb, updated_at = NOW()
        WHERE id = $3`,
-      [updatedTitle, JSON.stringify(contextInputs), sessionId],
+      [updatedTitle, JSON.stringify(updatedCaseFacts), sessionId],
     )
 
     const recentHistory = [
-      ...historyRes.rows.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+      ...historyRes.rows.slice(-12),
       { role: 'user' as const, content: message },
     ]
 
-    const systemInstruction = buildSystemInstruction(contextInputs, evaluation, ruleShift)
+    const systemInstruction = buildIntakeSystemInstruction(updatedCaseFacts, message, userTurnCount)
     const apiKey = process.env.GEMINI_API_KEY
     const primaryModel = process.env.GEMINI_MODEL || 'gemini-flash-lite-latest'
     const candidateModels = Array.from(new Set([primaryModel, 'gemini-flash-lite-latest', 'gemini-flash-latest']))
 
     let upstreamResponse: Response | null = null
-    let modelUsed = 'deterministic-fallback'
+    let modelUsed = 'conversational-fallback'
 
     if (apiKey) {
       for (const candidate of candidateModels) {
@@ -208,7 +210,7 @@ export async function POST(req: Request) {
             break
           }
         } catch {
-          // Try next model or deterministic fallback
+          // Try next model or fallback
         }
       }
     }
@@ -220,23 +222,15 @@ export async function POST(req: Request) {
       'Cache-Control': 'no-cache, no-transform',
       'X-Model-Used': modelUsed,
       'X-Session-Title': encodeURIComponent(updatedTitle),
-    }
-    if (ruleShift) {
-      responseHeaders['X-Rule-Shift'] = Buffer.from(JSON.stringify(ruleShift), 'utf8').toString('base64')
+      'X-Case-Facts': Buffer.from(JSON.stringify(updatedCaseFacts), 'utf8').toString('base64'),
     }
 
     if (!upstreamResponse || !upstreamResponse.body) {
-      const fallbackText = buildFallbackComplianceReply(message, contextInputs, evaluation, ruleShift)
+      const fallbackText = buildConversationalFallback(message, updatedCaseFacts, userTurnCount)
       await pool.query(
-        `INSERT INTO chat_messages (session_id, role, content, context_inputs, rule_shift, model_used)
-         VALUES ($1, 'assistant', $2, $3::jsonb, $4::jsonb, $5)`,
-        [
-          sessionId,
-          fallbackText,
-          JSON.stringify(contextInputs),
-          ruleShift ? JSON.stringify(ruleShift) : null,
-          'deterministic-fallback',
-        ],
+        `INSERT INTO chat_messages (session_id, role, content, model_used)
+         VALUES ($1, 'assistant', $2, $3)`,
+        [sessionId, fallbackText, 'conversational-fallback'],
       )
 
       const stream = new ReadableStream({
@@ -283,27 +277,39 @@ export async function POST(req: Request) {
               }
             }
           }
+          const trailing = sseBuffer.trim()
+          if (trailing.startsWith('data:')) {
+            const payload = trailing.slice(5).trim()
+            if (payload && payload !== '[DONE]') {
+              try {
+                const parsedChunk = JSON.parse(payload) as GeminiChunk
+                const parts = parsedChunk.candidates?.[0]?.content?.parts ?? []
+                for (const part of parts) {
+                  if (part.text) {
+                    accumulatedText += part.text
+                    controller.enqueue(encoder.encode(part.text))
+                  }
+                }
+              } catch {
+                // Ignore incomplete final frame
+              }
+            }
+          }
         } catch (streamErr) {
           console.error('[chat] Gemini stream interrupted:', streamErr)
         }
 
         if (!accumulatedText.trim()) {
-          accumulatedText = buildFallbackComplianceReply(message, contextInputs, evaluation, ruleShift)
-          modelUsed = 'deterministic-fallback'
+          accumulatedText = buildConversationalFallback(message, updatedCaseFacts, userTurnCount)
+          modelUsed = 'conversational-fallback'
           controller.enqueue(encoder.encode(accumulatedText))
         }
 
         try {
           await pool.query(
-            `INSERT INTO chat_messages (session_id, role, content, context_inputs, rule_shift, model_used)
-             VALUES ($1, 'assistant', $2, $3::jsonb, $4::jsonb, $5)`,
-            [
-              sessionId,
-              accumulatedText,
-              JSON.stringify(contextInputs),
-              ruleShift ? JSON.stringify(ruleShift) : null,
-              modelUsed,
-            ],
+            `INSERT INTO chat_messages (session_id, role, content, model_used)
+             VALUES ($1, 'assistant', $2, $3)`,
+            [sessionId, accumulatedText, modelUsed],
           )
         } catch (dbErr) {
           console.error('[chat] Failed to persist assistant message:', dbErr)

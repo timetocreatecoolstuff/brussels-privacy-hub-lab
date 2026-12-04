@@ -1,80 +1,65 @@
-export const DATA_SOURCES = [
-  'Emails',
-  'Payment Logs (ISO 20022)',
-  'Client CRM',
-  'Multi-Source Join (Emails + Payments)',
-] as const
-
-export const LIFECYCLE_LABELS = [
-  'Active (Personal Data)',
-  'Archived (Audit Record)',
-  'Unlabelled Raw Data',
-] as const
-
-export const PROCESSING_PURPOSES = [
-  'Tax & Audit (10-Year Mandate)',
-  'GDPR Minimization (5-Year Limit)',
-  'Internal AI Retrieval / Tuning',
-] as const
-
-export const SYSTEM_ARCHITECTURES = [
-  'Local Ollama (Internal Server)',
-  'Cross-System Sync',
-  'Standard Isolated DB',
-] as const
-
-export const QUERYING_ROLES = [
-  'Compliance Officer',
-  'Junior Analyst',
-  'External Auditor',
-] as const
-
-export type DataSource = (typeof DATA_SOURCES)[number]
-export type LifecycleLabel = (typeof LIFECYCLE_LABELS)[number]
-export type ProcessingPurpose = (typeof PROCESSING_PURPOSES)[number]
-export type SystemArchitecture = (typeof SYSTEM_ARCHITECTURES)[number]
-export type QueryingRole = (typeof QUERYING_ROLES)[number]
-
-export interface ContextInputs {
-  data_source: DataSource
-  label_and_lifecycle: LifecycleLabel
-  processing_purpose: ProcessingPurpose
-  system_architecture: SystemArchitecture
-  querying_role: QueryingRole
-}
-
-export const DEFAULT_CONTEXT_INPUTS: ContextInputs = {
-  data_source: 'Emails',
-  label_and_lifecycle: 'Active (Personal Data)',
-  processing_purpose: 'Tax & Audit (10-Year Mandate)',
-  system_architecture: 'Standard Isolated DB',
-  querying_role: 'Compliance Officer',
-}
-
 export interface Session {
   id: string
   name: string
   email: string
 }
 
-export interface RuleShiftChange {
-  field: keyof ContextInputs
-  label: string
-  before: string
-  after: string
+export interface CaseFacts {
+  data_source_and_format?: string
+  lifecycle_and_status?: string
+  labels_and_sensitivity?: string
+  linking_or_ai_access?: string
+  original_vs_new_purpose?: string
+  jurisdiction_and_rules?: string
+  actor_role_and_scope?: string
 }
 
-export interface RuleShift {
-  changes: RuleShiftChange[]
-  tensionSummary: string
-}
+export const CASE_FACT_DEFINITIONS: ReadonlyArray<{
+  key: keyof CaseFacts
+  label: string
+  hint: string
+}> = [
+  {
+    key: 'data_source_and_format',
+    label: 'Data Source & Format',
+    hint: 'Where the data lives (emails, payment logs, CRM, files) and whether it is structured or raw/unlabelled.',
+  },
+  {
+    key: 'lifecycle_and_status',
+    label: 'Lifecycle & Status',
+    hint: 'Active/operational vs. archived, and any retention or deletion timeline.',
+  },
+  {
+    key: 'labels_and_sensitivity',
+    label: 'Labels & Sensitivity',
+    hint: 'Personal data, sensitive/special category, audit record, or missing classification.',
+  },
+  {
+    key: 'linking_or_ai_access',
+    label: 'Linking / Joins / AI Access',
+    hint: 'Whether datasets are joined across systems or queried through an AI/Ollama setup.',
+  },
+  {
+    key: 'original_vs_new_purpose',
+    label: 'Original vs. New Purpose',
+    hint: 'Why the data was originally collected vs. the intended use now.',
+  },
+  {
+    key: 'jurisdiction_and_rules',
+    label: 'Jurisdiction & Rules',
+    hint: 'Which laws or organizational rules apply or collide.',
+  },
+  {
+    key: 'actor_role_and_scope',
+    label: 'Actor, Role & Scope',
+    hint: 'Who is acting or querying the data and within what boundary.',
+  },
+]
 
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
-  context_inputs?: ContextInputs | null
-  rule_shift?: RuleShift | null
   model_used?: string | null
   created_at?: string
 }
@@ -82,81 +67,8 @@ export interface ChatMessage {
 export interface ChatSession {
   id: string
   title: string
-  active_preset: string | null
-  context_inputs: ContextInputs
+  case_facts: CaseFacts
   created_at: string
   updated_at: string
   message_count?: number
 }
-
-export interface ScenarioPreset {
-  id: string
-  title: string
-  subtitle: string
-  starter_question: string
-  default_context: ContextInputs
-  sort_order: number
-}
-
-export const FALLBACK_PRESETS: ScenarioPreset[] = [
-  {
-    id: 'retention-conflict',
-    title: 'Retention Conflict (Banking Emails)',
-    subtitle: '10-year tax/audit mandate vs. GDPR Art. 5(1)(e) 5-year storage limitation.',
-    starter_question:
-      'A bank keeps customer correspondence in active email folders for 8 years to satisfy tax inspections. Under these settings, is retention compliant, and what shifts if we reclassify the emails as Archived (Audit Record) or change the purpose?',
-    default_context: {
-      data_source: 'Emails',
-      label_and_lifecycle: 'Active (Personal Data)',
-      processing_purpose: 'Tax & Audit (10-Year Mandate)',
-      system_architecture: 'Standard Isolated DB',
-      querying_role: 'Compliance Officer',
-    },
-    sort_order: 1,
-  },
-  {
-    id: 'iso-20022-formatting',
-    title: 'Cross-System Formatting (ISO 20022)',
-    subtitle: 'Translating AML obligations into strict <PstlAdr> XML schema fields.',
-    starter_question:
-      'Our legacy payment export leaves street and country fields unlabelled in a free-text line. Why does this break ISO 20022 / SWIFT compliance across systems, and how must structured <PstlAdr> elements be enforced?',
-    default_context: {
-      data_source: 'Payment Logs (ISO 20022)',
-      label_and_lifecycle: 'Unlabelled Raw Data',
-      processing_purpose: 'Tax & Audit (10-Year Mandate)',
-      system_architecture: 'Cross-System Sync',
-      querying_role: 'Compliance Officer',
-    },
-    sort_order: 2,
-  },
-  {
-    id: 'local-llm-governance',
-    title: 'Local LLM Governance (Ollama)',
-    subtitle: 'Why on-premise AI still carries access, scope, and purpose risk.',
-    starter_question:
-      'If we deploy an open-weights model on an internal Ollama server with zero external cloud calls, do GDPR and data governance obligations disappear for a Junior Analyst querying Client CRM records?',
-    default_context: {
-      data_source: 'Client CRM',
-      label_and_lifecycle: 'Active (Personal Data)',
-      processing_purpose: 'Internal AI Retrieval / Tuning',
-      system_architecture: 'Local Ollama (Internal Server)',
-      querying_role: 'Junior Analyst',
-    },
-    sort_order: 3,
-  },
-  {
-    id: 'multi-source-linking',
-    title: 'Multi-Source Data Linking',
-    subtitle: 'Re-identification and secondary-purpose risk when joining emails + payments.',
-    starter_question:
-      'What new compliance and re-identification risks arise when we join banking Email Logs with ISO 20022 Payment Logs for internal AI retrieval, even if individual tables looked low-risk on their own?',
-    default_context: {
-      data_source: 'Multi-Source Join (Emails + Payments)',
-      label_and_lifecycle: 'Active (Personal Data)',
-      processing_purpose: 'Internal AI Retrieval / Tuning',
-      system_architecture: 'Cross-System Sync',
-      querying_role: 'External Auditor',
-    },
-    sort_order: 4,
-  },
-]

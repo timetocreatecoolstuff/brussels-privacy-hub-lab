@@ -4,37 +4,31 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import {
   ArrowUp,
   Check,
+  ChevronDown,
+  ClipboardList,
   LogOut,
   Menu,
   MessageSquare,
   Pencil,
   Plus,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
-import { computeRuleShift } from '@/lib/complianceEngine'
-import { ContextControlBar } from '@/src/components/ContextControlBar'
 import { MiniMarkdown } from '@/src/components/MiniMarkdown'
-import { RawRecordDrawer, RuleShiftBadge } from '@/src/components/RawRecordDrawer'
 import { BrandLogo } from '@/src/components/SiteHeader'
 import {
   createSession,
   deleteSession,
-  fetchPresets,
   fetchSessionDetail,
   fetchSessions,
   streamAnswer,
   updateSession,
 } from '@/src/services/apiClient'
 import {
-  DEFAULT_CONTEXT_INPUTS,
-  FALLBACK_PRESETS,
+  CASE_FACT_DEFINITIONS,
+  type CaseFacts,
   type ChatMessage,
   type ChatSession,
-  type ContextInputs,
-  type RuleShift,
-  type ScenarioPreset,
   type Session,
 } from '@/src/types'
 
@@ -46,19 +40,16 @@ interface WorkspaceViewProps {
 
 export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceViewProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [presets, setPresets] = useState<ScenarioPreset[]>(FALLBACK_PRESETS)
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [contextInputs, setContextInputs] = useState<ContextInputs>(DEFAULT_CONTEXT_INPUTS)
-  const [lastTurnContext, setLastTurnContext] = useState<ContextInputs | null>(null)
+  const [caseFacts, setCaseFacts] = useState<CaseFacts>({})
+  const [factsOpen, setFactsOpen] = useState(false)
   const [draft, setDraft] = useState(initialQuestion ?? '')
   const [busy, setBusy] = useState(false)
   const [loadingSession, setLoadingSession] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [rawDrawerOpen, setRawDrawerOpen] = useState(false)
-  const [showShiftDrawer, setShowShiftDrawer] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
 
@@ -75,10 +66,8 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
     try {
       const detail = await fetchSessionDetail(sessionId)
       setActiveSessionId(detail.session.id)
-      setContextInputs(detail.session.context_inputs ?? DEFAULT_CONTEXT_INPUTS)
+      setCaseFacts(detail.session.case_facts ?? {})
       setMessages(detail.messages)
-      const prevUserMsg = [...detail.messages].reverse().find((m) => m.role === 'user' && m.context_inputs)
-      setLastTurnContext(prevUserMsg?.context_inputs ?? (detail.messages.length > 0 ? detail.session.context_inputs : null))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load case session.')
     } finally {
@@ -87,28 +76,18 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
   }, [])
 
   const sendQuestion = useCallback(
-    async (questionText: string, sessionIdOverride?: string, ctxOverride?: ContextInputs) => {
+    async (questionText: string, sessionIdOverride?: string) => {
       const targetSessionId = sessionIdOverride ?? activeSessionId
       const trimmed = questionText.trim()
       if (!targetSessionId || !trimmed || busy) return
 
-      const ctxToUse = ctxOverride ?? contextInputs
-      const localShift = computeRuleShift(lastTurnContext, ctxToUse)
-
       const userMsgId = crypto.randomUUID()
       const assistantId = crypto.randomUUID()
-      const userMessage: ChatMessage = {
-        id: userMsgId,
-        role: 'user',
-        content: trimmed,
-        context_inputs: ctxToUse,
-        rule_shift: localShift,
-      }
 
       setMessages((prev) => [
         ...prev,
-        userMessage,
-        { id: assistantId, role: 'assistant', content: '', context_inputs: ctxToUse, rule_shift: localShift },
+        { id: userMsgId, role: 'user', content: trimmed },
+        { id: assistantId, role: 'assistant', content: '' },
       ])
       setDraft('')
       setError(null)
@@ -118,14 +97,12 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
         await streamAnswer({
           sessionId: targetSessionId,
           message: trimmed,
-          contextInputs: ctxToUse,
-          onMeta: ({ ruleShift, modelUsed, sessionTitle }) => {
-            if (ruleShift || modelUsed) {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId ? { ...m, rule_shift: ruleShift ?? m.rule_shift, model_used: modelUsed } : m,
-                ),
-              )
+          onMeta: ({ caseFacts: nextFacts, modelUsed, sessionTitle }) => {
+            if (nextFacts) {
+              setCaseFacts(nextFacts)
+            }
+            if (modelUsed) {
+              setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, model_used: modelUsed } : m)))
             }
             if (sessionTitle) {
               setSessions((prev) =>
@@ -139,7 +116,6 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
             setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: text } : m)))
           },
         })
-        setLastTurnContext(ctxToUse)
       } catch (err) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId))
         setError(err instanceof Error ? err.message : 'Something went wrong.')
@@ -147,35 +123,28 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
         setBusy(false)
       }
     },
-    [activeSessionId, busy, contextInputs, lastTurnContext],
+    [activeSessionId, busy],
   )
 
-  // Initial load: presets + persistent sessions from PostgreSQL
   useEffect(() => {
     let active = true
     ;(async () => {
       try {
-        const [loadedPresets, loadedSessions] = await Promise.all([
-          fetchPresets().catch(() => FALLBACK_PRESETS),
-          fetchSessions(),
-        ])
+        const loadedSessions = await fetchSessions()
         if (!active) return
-        setPresets(loadedPresets)
 
         if (initialQuestion?.trim() && !initialHandledRef.current) {
           initialHandledRef.current = true
           const created = await createSession({
-            title: initialQuestion.trim().slice(0, 64),
-            context_inputs: DEFAULT_CONTEXT_INPUTS,
+            title: initialQuestion.trim().length <= 20 ? 'New Case Session' : initialQuestion.trim().slice(0, 64),
           })
           if (!active) return
           setSessions([created, ...loadedSessions])
           setActiveSessionId(created.id)
-          setContextInputs(created.context_inputs)
+          setCaseFacts({})
           setMessages([])
-          setLastTurnContext(null)
           setLoadingSession(false)
-          await sendQuestion(initialQuestion.trim(), created.id, created.context_inputs)
+          await sendQuestion(initialQuestion.trim(), created.id)
           return
         }
 
@@ -183,16 +152,12 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
           setSessions(loadedSessions)
           await loadSessionMessages(loadedSessions[0].id)
         } else {
-          const created = await createSession({
-            title: 'New Case Session',
-            context_inputs: DEFAULT_CONTEXT_INPUTS,
-          })
+          const created = await createSession({ title: 'New Case Session' })
           if (!active) return
           setSessions([created])
           setActiveSessionId(created.id)
-          setContextInputs(created.context_inputs)
+          setCaseFacts({})
           setMessages([])
-          setLastTurnContext(null)
           setLoadingSession(false)
         }
       } catch (err) {
@@ -210,46 +175,15 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
 
   const handleNewSession = async () => {
     try {
-      const created = await createSession({
-        title: 'New Case Session',
-        context_inputs: DEFAULT_CONTEXT_INPUTS,
-      })
+      const created = await createSession({ title: 'New Case Session' })
       setSessions((prev) => [created, ...prev])
       setActiveSessionId(created.id)
-      setContextInputs(created.context_inputs)
+      setCaseFacts({})
       setMessages([])
-      setLastTurnContext(null)
       setError(null)
       setSidebarOpen(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create session.')
-    }
-  }
-
-  const handleSelectPreset = async (preset: ScenarioPreset) => {
-    try {
-      const created = await createSession({
-        title: preset.title,
-        active_preset: preset.id,
-        context_inputs: preset.default_context,
-      })
-      setSessions((prev) => [created, ...prev])
-      setActiveSessionId(created.id)
-      setContextInputs(preset.default_context)
-      setMessages([])
-      setLastTurnContext(null)
-      setDraft(preset.starter_question)
-      setError(null)
-      setSidebarOpen(false)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load scenario preset.')
-    }
-  }
-
-  const handleContextChange = (next: ContextInputs) => {
-    setContextInputs(next)
-    if (activeSessionId) {
-      updateSession(activeSessionId, { context_inputs: next }).catch(() => {})
     }
   }
 
@@ -294,11 +228,11 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
     sendQuestion(draft)
   }
 
-  const pendingShift = computeRuleShift(lastTurnContext, contextInputs)
+  const collectedCount = CASE_FACT_DEFINITIONS.filter((d) => Boolean(caseFacts[d.key]?.trim())).length
+  const activeSessionTitle = sessions.find((s) => s.id === activeSessionId)?.title ?? 'New Case Session'
 
   return (
     <div className="relative isolate flex h-dvh w-full overflow-hidden">
-      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <button
           type="button"
@@ -314,10 +248,8 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <BrandLogo className="h-8" />
-          </div>
+        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+          <BrandLogo className="h-10 md:h-11" />
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -340,102 +272,78 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
         </div>
 
         <div className="flex-1 overflow-y-auto px-3 pb-3">
-          <div className="pb-3">
-            <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Scenario Presets
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {presets.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => handleSelectPreset(preset)}
-                  className="group rounded-xl border border-border/80 bg-background/60 px-3 py-2 text-left transition-colors hover:border-accent/60 hover:bg-background/90"
+          <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Case History
+          </p>
+          <div className="flex flex-col gap-1">
+            {sessions.map((s) => {
+              const isActive = s.id === activeSessionId
+              const isEditing = editingId === s.id
+              return (
+                <div
+                  key={s.id}
+                  className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition-colors ${
+                    isActive ? 'bg-primary/10 font-medium text-foreground' : 'text-foreground/80 hover:bg-secondary/70'
+                  }`}
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground group-hover:text-accent">
-                    <Sparkles className="size-3 shrink-0 text-accent" />
-                    <span className="truncate">{preset.title}</span>
-                  </div>
-                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">{preset.subtitle}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="border-t border-border pt-3">
-            <p className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Case History
-            </p>
-            <div className="flex flex-col gap-1">
-              {sessions.map((s) => {
-                const isActive = s.id === activeSessionId
-                const isEditing = editingId === s.id
-                return (
-                  <div
-                    key={s.id}
-                    className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-xs transition-colors ${
-                      isActive ? 'bg-primary/10 text-foreground font-medium' : 'text-foreground/80 hover:bg-secondary/70'
-                    }`}
-                  >
-                    {isEditing ? (
-                      <div className="flex flex-1 items-center gap-1">
-                        <input
-                          type="text"
-                          value={editingTitle}
-                          onChange={(e) => setEditingTitle(e.target.value)}
-                          onKeyDown={(e) => e.key === 'Enter' && handleRenameSubmit(s.id)}
-                          autoFocus
-                          className="h-7 flex-1 rounded border border-input bg-background px-2 text-xs outline-none focus:border-accent"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRenameSubmit(s.id)}
-                          aria-label="Save title"
-                          className="rounded p-1 text-accent hover:bg-accent/10"
-                        >
-                          <Check className="size-3.5" />
-                        </button>
-                      </div>
-                    ) : (
-                      <>
+                  {isEditing ? (
+                    <div className="flex flex-1 items-center gap-1">
+                      <input
+                        type="text"
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleRenameSubmit(s.id)}
+                        autoFocus
+                        className="h-7 flex-1 rounded border border-input bg-background px-2 text-xs outline-none focus:border-accent"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRenameSubmit(s.id)}
+                        aria-label="Save title"
+                        className="rounded p-1 text-accent hover:bg-accent/10"
+                      >
+                        <Check className="size-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          loadSessionMessages(s.id)
+                          setSidebarOpen(false)
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate">{s.title}</span>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                         <button
                           type="button"
                           onClick={() => {
-                            loadSessionMessages(s.id)
-                            setSidebarOpen(false)
+                            setEditingId(s.id)
+                            setEditingTitle(s.title)
                           }}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          aria-label="Rename session"
+                          className="rounded p-1 text-muted-foreground hover:text-foreground"
                         >
-                          <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{s.title}</span>
+                          <Pencil className="size-3" />
                         </button>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(s.id)
-                              setEditingTitle(s.title)
-                            }}
-                            aria-label="Rename session"
-                            className="rounded p-1 text-muted-foreground hover:text-foreground"
-                          >
-                            <Pencil className="size-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSession(s.id)}
-                            aria-label="Delete session"
-                            className="rounded p-1 text-muted-foreground hover:text-destructive"
-                          >
-                            <Trash2 className="size-3" />
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSession(s.id)}
+                          aria-label="Delete session"
+                          className="rounded p-1 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )
+            })}
           </div>
         </div>
 
@@ -460,48 +368,74 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
 
       {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Mobile Bar */}
-        <div className="glass flex items-center justify-between border-b border-border px-4 py-2.5 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(true)}
-            aria-label="Open menu"
-            className="inline-flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium"
-          >
-            <Menu className="size-4" />
-            Cases
-          </button>
-          <span className="text-sm font-semibold text-foreground">Legal Data Assistant</span>
-          <button type="button" onClick={onLogout} className="text-xs font-medium text-muted-foreground hover:text-accent">
-            Log out
-          </button>
-        </div>
+        {/* Clean Top Header */}
+        <header className="glass flex items-center justify-between gap-3 border-b border-border px-4 py-3 md:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open menu"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium lg:hidden"
+            >
+              <Menu className="size-4" />
+              Cases
+            </button>
+            <span className="truncate text-sm font-semibold text-foreground">{activeSessionTitle}</span>
+          </div>
 
-        <ContextControlBar
-          value={contextInputs}
-          onChange={handleContextChange}
-          rawDrawerOpen={rawDrawerOpen}
-          onToggleRawDrawer={() => setRawDrawerOpen((v) => !v)}
-          pendingShift={pendingShift}
-          showShiftDrawer={showShiftDrawer}
-          onToggleShiftDrawer={() => setShowShiftDrawer((v) => !v)}
-        />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFactsOpen((v) => !v)}
+              aria-expanded={factsOpen}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-accent hover:text-accent"
+            >
+              <ClipboardList className="size-3.5 text-accent" />
+              <span>
+                Case Facts: {collectedCount}/{CASE_FACT_DEFINITIONS.length}
+              </span>
+              <ChevronDown className={`size-3.5 transition-transform ${factsOpen ? 'rotate-180' : ''}`} />
+            </button>
 
-        <RawRecordDrawer
-          open={rawDrawerOpen}
-          onClose={() => setRawDrawerOpen(false)}
-          contextInputs={contextInputs}
-        />
+            {collectedCount > 0 && !busy && (
+              <button
+                type="button"
+                onClick={() => sendQuestion('Analyze this case now based on the facts we have gathered so far.')}
+                className="hidden rounded-full bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground transition-opacity hover:opacity-90 sm:inline-flex"
+              >
+                Analyze Now
+              </button>
+            )}
+          </div>
+        </header>
 
-        {showShiftDrawer && (
-          pendingShift ? (
-            <RuleShiftBadge shift={pendingShift} />
-          ) : (
-            <div className="mx-4 mt-3 rounded-xl border border-border bg-card/90 px-3.5 py-2 text-xs text-muted-foreground md:mx-6">
-              Change any of the 5 context parameters above and send a follow-up question to trigger a{' '}
-              <strong className="text-foreground">Before vs. After Rule Shift</strong> comparison badge.
+        {/* Collapsible Dynamic Case Facts Checklist (only populated from user conversation) */}
+        {factsOpen && (
+          <div className="glass border-b border-border px-4 py-3 md:px-6">
+            <div className="mx-auto grid max-w-4xl grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {CASE_FACT_DEFINITIONS.map((def) => {
+                const value = caseFacts[def.key]
+                return (
+                  <div
+                    key={def.key}
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      value ? 'border-accent/40 bg-accent/6' : 'border-border/80 bg-background/50'
+                    }`}
+                  >
+                    <p className="flex items-center gap-1.5 font-semibold text-foreground">
+                      <span
+                        className={`size-1.5 rounded-full ${value ? 'bg-accent' : 'bg-muted-foreground/35'}`}
+                      />
+                      {def.label}
+                    </p>
+                    <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                      {value || 'Not yet shared in chat'}
+                    </p>
+                  </div>
+                )
+              })}
             </div>
-          )
+          </div>
         )}
 
         {/* Chat Message Stream */}
@@ -510,26 +444,25 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
             {loadingSession ? (
               <div className="py-12 text-center text-sm text-muted-foreground">Loading case session…</div>
             ) : messages.length === 0 ? (
-              <div className="glass mx-auto my-8 max-w-xl rounded-2xl border border-border p-6 text-center shadow-sm">
-                <h1 className="font-serif text-3xl tracking-tight text-foreground">
+              <div className="glass mx-auto my-12 max-w-xl rounded-2xl border border-border p-7 text-center shadow-sm">
+                <h1 className="font-serif text-3xl tracking-tight text-foreground md:text-4xl">
                   Legal Data <span className="italic text-accent">Assistant</span>
                 </h1>
-                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                  Adjust the 5 context controls above, inspect the synthetic raw data record, or pick a built-in
-                  scenario preset in the sidebar before sending your question.
+                <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
+                  Say hello or describe what data and system you are examining. We&apos;ll uncover the key facts step by
+                  step before formalizing rules in Parajudica.
                 </p>
               </div>
             ) : (
               messages.map((m) =>
                 m.role === 'user' ? (
-                  <div key={m.id} className="flex flex-col items-end gap-1">
+                  <div key={m.id} className="flex flex-col items-end">
                     <p className="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm leading-relaxed text-primary-foreground shadow-sm">
                       {m.content}
                     </p>
                   </div>
                 ) : (
                   <div key={m.id} className="max-w-[92%]">
-                    {m.rule_shift && <RuleShiftBadge shift={m.rule_shift} compact />}
                     <div className="glass rounded-2xl border border-border px-4 py-3.5 text-sm leading-relaxed text-card-foreground shadow-sm">
                       {m.content ? (
                         <MiniMarkdown text={m.content} />
@@ -547,7 +480,10 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
             )}
 
             {error && (
-              <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/8 px-3.5 py-2 text-sm text-destructive">
+              <p
+                role="alert"
+                className="rounded-xl border border-destructive/30 bg-destructive/8 px-3.5 py-2 text-sm text-destructive"
+              >
                 {error}
               </p>
             )}
@@ -557,14 +493,6 @@ export function WorkspaceView({ user, initialQuestion, onLogout }: WorkspaceView
         {/* Composer */}
         <div className="px-4 pb-4 pt-2 md:px-8">
           <div className="mx-auto w-full max-w-3xl">
-            {pendingShift && !showShiftDrawer && (
-              <div className="mb-2 flex items-center justify-between rounded-lg border border-accent/30 bg-accent/8 px-3 py-1.5 text-xs text-foreground">
-                <span>
-                  Context shifted ({pendingShift.changes.map((c) => c.label).join(', ')}) — your next question will
-                  generate a <strong className="text-accent">Before vs. After Rule Shift</strong> badge.
-                </span>
-              </div>
-            )}
             <form
               onSubmit={submitForm}
               className="glass flex items-end gap-3 rounded-2xl border border-border p-2.5 shadow-xl"
