@@ -1,12 +1,23 @@
 'use client'
 
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { X } from 'lucide-react'
+import { Check, X } from 'lucide-react'
 import { BrandLogo } from '@/src/components/SiteHeader'
 import { signIn, signUp } from '@/src/services/apiClient'
 import type { Session } from '@/src/types'
 
 type Mode = 'login' | 'register'
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
+function getPasswordChecks(pw: string) {
+  return {
+    length: pw.length >= 8,
+    upper: /[A-Z]/.test(pw),
+    number: /[0-9]/.test(pw),
+    special: /[^A-Za-z0-9]/.test(pw),
+  }
+}
 
 interface LoginModalProps {
   open: boolean
@@ -56,14 +67,28 @@ export function LoginModal({ open, onClose, onSignedIn }: LoginModalProps) {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
-    if (mode === 'register' && password !== confirm) {
-      setError('Passwords do not match.')
+    const normalizedEmail = email.trim().toLowerCase()
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setError('Please enter a well-formed email address (e.g., student@vub.be).')
       return
+    }
+    if (mode === 'register') {
+      const checks = getPasswordChecks(password)
+      if (!checks.length || !checks.upper || !checks.number || !checks.special) {
+        setError('Password must be 8+ characters and include an uppercase letter, a number, and a special character.')
+        return
+      }
+      if (password !== confirm) {
+        setError('Passwords do not match.')
+        return
+      }
     }
     setPending(true)
     try {
       const session =
-        mode === 'login' ? await signIn({ email, password }) : await signUp({ name: name.trim(), email, password })
+        mode === 'login'
+          ? await signIn({ email: normalizedEmail, password })
+          : await signUp({ name: name.trim(), email: normalizedEmail, password })
       setPassword('')
       setConfirm('')
       onSignedIn(session)
@@ -75,6 +100,7 @@ export function LoginModal({ open, onClose, onSignedIn }: LoginModalProps) {
   }
 
   const isLogin = mode === 'login'
+  const pwChecks = getPasswordChecks(password)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -171,6 +197,24 @@ export function LoginModal({ open, onClose, onSignedIn }: LoginModalProps) {
               onChange={(e) => setPassword(e.target.value)}
               className={inputClass}
             />
+            {!isLogin && (
+              <div className="mt-1 grid grid-cols-2 gap-1 text-[11px] text-muted-foreground">
+                {[
+                  { ok: pwChecks.length, label: '8+ characters' },
+                  { ok: pwChecks.upper, label: '1 uppercase (A-Z)' },
+                  { ok: pwChecks.number, label: '1 number (0-9)' },
+                  { ok: pwChecks.special, label: '1 special (!@#$)' },
+                ].map((item) => (
+                  <span
+                    key={item.label}
+                    className={`inline-flex items-center gap-1 ${item.ok ? 'font-medium text-accent' : ''}`}
+                  >
+                    <Check className={`size-3 ${item.ok ? 'opacity-100' : 'opacity-30'}`} />
+                    {item.label}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           {!isLogin && (
             <div className="flex flex-col gap-1.5">
