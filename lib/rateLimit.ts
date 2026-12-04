@@ -1,7 +1,7 @@
-const WINDOW_MS = 60_000
-const MAX_REQUESTS_PER_WINDOW = 20
-
-const buckets = new Map<string, number[]>()
+const chatBuckets = new Map<string, number[]>()
+const loginBuckets = new Map<string, number[]>()
+const registerBuckets = new Map<string, number[]>()
+const sessionBuckets = new Map<string, number[]>()
 
 export interface RateLimitResult {
   allowed: boolean
@@ -9,31 +9,53 @@ export interface RateLimitResult {
   retryAfterSeconds: number
 }
 
-export function checkChatRateLimit(userId: string): RateLimitResult {
+function checkWindow(
+  buckets: Map<string, number[]>,
+  key: string,
+  windowMs: number,
+  maxRequests: number,
+): RateLimitResult {
   const now = Date.now()
-  const cutoff = now - WINDOW_MS
-  const existing = (buckets.get(userId) ?? []).filter((ts) => ts > cutoff)
+  const cutoff = now - windowMs
+  const existing = (buckets.get(key) ?? []).filter((ts) => ts > cutoff)
 
-  if (existing.length >= MAX_REQUESTS_PER_WINDOW) {
+  if (existing.length >= maxRequests) {
     const oldest = existing[0] ?? now
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + WINDOW_MS - now) / 1000))
-    buckets.set(userId, existing)
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000))
+    buckets.set(key, existing)
     return { allowed: false, remaining: 0, retryAfterSeconds }
   }
 
   existing.push(now)
-  buckets.set(userId, existing)
+  buckets.set(key, existing)
 
-  // Opportunistic cleanup so long-lived servers don't retain stale keys
-  if (buckets.size > 500) {
-    for (const [key, timestamps] of buckets.entries()) {
-      if (!timestamps.some((ts) => ts > cutoff)) buckets.delete(key)
+  if (buckets.size > 1000) {
+    for (const [k, timestamps] of buckets.entries()) {
+      if (!timestamps.some((ts) => ts > cutoff)) buckets.delete(k)
     }
   }
 
   return {
     allowed: true,
-    remaining: MAX_REQUESTS_PER_WINDOW - existing.length,
+    remaining: maxRequests - existing.length,
     retryAfterSeconds: 0,
   }
+}
+
+export function checkChatRateLimit(userId: string): RateLimitResult {
+  return checkWindow(chatBuckets, userId, 60_000, 20)
+}
+
+export function checkLoginRateLimit(ip: string, email: string): RateLimitResult {
+  const ipLimit = checkWindow(loginBuckets, `ip:${ip}`, 5 * 60_000, 15)
+  if (!ipLimit.allowed) return ipLimit
+  return checkWindow(loginBuckets, `email:${email}`, 5 * 60_000, 10)
+}
+
+export function checkRegisterRateLimit(ip: string): RateLimitResult {
+  return checkWindow(registerBuckets, `ip:${ip}`, 10 * 60_000, 8)
+}
+
+export function checkSessionCreateRateLimit(userId: string): RateLimitResult {
+  return checkWindow(sessionBuckets, userId, 10 * 60_000, 30)
 }

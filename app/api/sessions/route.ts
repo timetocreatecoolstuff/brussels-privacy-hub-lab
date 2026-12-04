@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server'
 import { corsHeaders, getCurrentUser, isAllowedOrigin } from '@/lib/auth'
 import { getPool } from '@/lib/db'
+import { checkSessionCreateRateLimit } from '@/lib/rateLimit'
 import { createSessionSchema } from '@/lib/validation'
 import type { ChatSession } from '@/src/types'
+
+const MAX_SESSIONS_PER_USER = 100
 
 export async function OPTIONS(req: Request) {
   return new NextResponse(null, { status: 204, headers: corsHeaders(req) })
@@ -50,6 +53,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Authentication required.' }, { status: 401, headers })
   }
 
+  const rate = checkSessionCreateRateLimit(user.id)
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: `Too many sessions created. Please wait ${rate.retryAfterSeconds}s.` },
+      { status: 429, headers: { ...headers, 'Retry-After': String(rate.retryAfterSeconds) } },
+    )
+  }
+
   const body = await req.json().catch(() => ({}))
   const parsed = createSessionSchema.safeParse(body)
   if (!parsed.success) {
@@ -63,6 +74,17 @@ export async function POST(req: Request) {
 
   try {
     const pool = getPool()
+    const countRes = await pool.query<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM chat_sessions WHERE user_id = $1',
+      [user.id],
+    )
+    if ((countRes.rows[0]?.total ?? 0) >= MAX_SESSIONS_PER_USER) {
+      return NextResponse.json(
+        { error: 'Maximum session limit reached. Please delete an older case session first.' },
+        { status: 400, headers },
+      )
+    }
+
     const result = await pool.query<ChatSession>(
       `INSERT INTO chat_sessions (user_id, title, context_inputs, case_facts)
        VALUES ($1, $2, '{}'::jsonb, '{}'::jsonb)

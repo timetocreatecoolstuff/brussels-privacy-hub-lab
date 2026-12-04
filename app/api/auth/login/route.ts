@@ -2,11 +2,14 @@ import { NextResponse } from 'next/server'
 import {
   buildSessionCookie,
   corsHeaders,
+  getClientIp,
   isAllowedOrigin,
   signSessionToken,
+  verifyDummyPassword,
   verifyPassword,
 } from '@/lib/auth'
 import { getPool } from '@/lib/db'
+import { checkLoginRateLimit } from '@/lib/rateLimit'
 import { loginSchema } from '@/lib/validation'
 
 export async function OPTIONS(req: Request) {
@@ -29,6 +32,14 @@ export async function POST(req: Request) {
   }
 
   const { email, password } = parsed.data
+  const rate = checkLoginRateLimit(getClientIp(req), email)
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: `Too many login attempts. Please try again in ${rate.retryAfterSeconds}s.` },
+      { status: 429, headers: { ...headers, 'Retry-After': String(rate.retryAfterSeconds) } },
+    )
+  }
+
   const pool = getPool()
 
   try {
@@ -37,7 +48,11 @@ export async function POST(req: Request) {
       [email],
     )
     const row = result.rows[0]
-    if (!row || !(await verifyPassword(password, row.password_hash))) {
+    if (!row) {
+      await verifyDummyPassword(password)
+      return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401, headers })
+    }
+    if (!(await verifyPassword(password, row.password_hash))) {
       return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401, headers })
     }
 

@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server'
 import {
   buildSessionCookie,
   corsHeaders,
+  getClientIp,
   hashPassword,
   isAllowedOrigin,
   signSessionToken,
 } from '@/lib/auth'
 import { getPool } from '@/lib/db'
+import { checkRegisterRateLimit } from '@/lib/rateLimit'
 import { registerSchema } from '@/lib/validation'
 
 export async function OPTIONS(req: Request) {
@@ -17,6 +19,14 @@ export async function POST(req: Request) {
   const headers = corsHeaders(req)
   if (!isAllowedOrigin(req)) {
     return NextResponse.json({ error: 'Origin not allowed.' }, { status: 403, headers })
+  }
+
+  const rate = checkRegisterRateLimit(getClientIp(req))
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: `Too many registration attempts. Please try again in ${rate.retryAfterSeconds}s.` },
+      { status: 429, headers: { ...headers, 'Retry-After': String(rate.retryAfterSeconds) } },
+    )
   }
 
   const body = await req.json().catch(() => null)

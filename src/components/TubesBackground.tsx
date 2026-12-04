@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 
-const TUBES_MODULE_URL = 'https://cdn.jsdelivr.net/npm/threejs-components@0.0.19/build/cursors/tubes1.min.js'
+const TUBES_MODULE_URL = '/vendor/tubes1.min.js'
 
 const VUB_BLUE = '#2b4497'
 const BPH_ORANGE = '#e85d04'
