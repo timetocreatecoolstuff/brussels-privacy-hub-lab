@@ -3,11 +3,12 @@ import { Pool } from 'pg'
 const globalForPg = globalThis as unknown as { pgPool?: Pool }
 
 function normalizeConnectionString(raw: string): string {
+  const unquoted = raw.trim().replace(/^["']|["']$/g, '')
   // Keep strong SSL verification without emitting pg-connection-string v3 alias warnings
-  if (raw.includes('sslmode=require') && !raw.includes('uselibpqcompat=')) {
-    return raw.replace('sslmode=require', 'sslmode=verify-full')
+  if (unquoted.includes('sslmode=require') && !unquoted.includes('uselibpqcompat=')) {
+    return unquoted.replace('sslmode=require', 'sslmode=verify-full')
   }
-  return raw
+  return unquoted
 }
 
 export function getPool(): Pool {
